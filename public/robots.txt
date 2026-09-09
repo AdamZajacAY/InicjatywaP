@@ -1,0 +1,7 @@
+User-agent: *
+Disallow: /api/
+Disallow: /admin/
+Disallow: /login
+Disallow: /
+
+# Inicjatywa Projektowa — internal tool, no public indexing

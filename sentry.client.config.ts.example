@@ -1,0 +1,26 @@
+/**
+ * SENTRY SETUP — kopiuj do sentry.client.config.ts po `npm install @sentry/nextjs`
+ *
+ * 1. npm install @sentry/nextjs
+ * 2. Skopiuj ten plik jako sentry.client.config.ts
+ * 3. Skopiuj sentry.server.config.ts.example jako sentry.server.config.ts
+ * 4. Dodaj do .env: NEXT_PUBLIC_SENTRY_DSN="https://..."
+ * 5. Dodaj do next.config.ts: withSentryConfig wrapper (patrz docs)
+ */
+import * as Sentry from "@sentry/nextjs";
+
+Sentry.init({
+  dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
+  environment: process.env.NODE_ENV,
+  tracesSampleRate: process.env.NODE_ENV === "production" ? 0.1 : 1.0,
+  enabled: process.env.NODE_ENV === "production",
+  // Don't send PII to Sentry
+  beforeSend(event) {
+    // Strip email/name from user context
+    if (event.user) {
+      delete event.user.email;
+      delete event.user.username;
+    }
+    return event;
+  },
+});

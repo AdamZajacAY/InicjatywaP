@@ -1,0 +1,23 @@
+/**
+ * SENTRY SERVER CONFIG — kopiuj do sentry.server.config.ts po `npm install @sentry/nextjs`
+ */
+import * as Sentry from "@sentry/nextjs";
+
+Sentry.init({
+  dsn: process.env.NEXT_PUBLIC_SENTRY_DSN,
+  environment: process.env.NODE_ENV,
+  tracesSampleRate: process.env.NODE_ENV === "production" ? 0.05 : 1.0,
+  enabled: process.env.NODE_ENV === "production",
+  // Integrations for Next.js server
+  integrations: [
+    Sentry.prismaIntegration(), // tracks Prisma queries
+  ],
+  beforeSend(event) {
+    // Never send hourlyCostRatePln or passwordHash to Sentry
+    if (event.extra) {
+      delete event.extra.hourlyCostRatePln;
+      delete event.extra.passwordHash;
+    }
+    return event;
+  },
+});

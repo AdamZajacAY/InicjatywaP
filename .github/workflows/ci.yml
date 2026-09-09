@@ -1,0 +1,71 @@
+name: CI
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Type-check · Lint · Test · Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      # Minimal env vars needed for build — real DB not required for CI
+      DATABASE_URL: "postgresql://postgres:postgres@localhost:5432/test"
+      AUTH_SECRET: "ci-secret-minimum-32-characters-ok"
+      AUTH_URL: "http://localhost:3000"
+      NODE_ENV: "test"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript check
+        run: npx tsc --noEmit
+
+      - name: ESLint
+        run: npx next lint --max-warnings=0
+        continue-on-error: true   # informational only for now
+
+      - name: Unit tests
+        run: npx vitest run --reporter=verbose
+        env:
+          DATABASE_URL: ${{ env.DATABASE_URL }}
+
+      - name: Build
+        run: npx next build
+        env:
+          DATABASE_URL: ${{ env.DATABASE_URL }}
+          AUTH_SECRET: ${{ env.AUTH_SECRET }}
+          AUTH_URL: ${{ env.AUTH_URL }}
+
+      - name: Security audit
+        run: npm audit --audit-level=high
+        # Fails only on HIGH/CRITICAL — moderate allowed
+
+  # ── Optional: dependency review on PRs ────────────────────────────────────
+  dependency-review:
+    name: Dependency Review
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
