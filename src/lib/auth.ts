@@ -16,6 +16,7 @@ if (!secret || secret.length < 32) {
 }
 
 export const { handlers, signIn, signOut, auth } = NextAuth({
+  trustHost: true, // patrz komentarz w auth.config.ts
   pages: { signIn: "/login" },
   session: { strategy: "jwt" },
   providers: [

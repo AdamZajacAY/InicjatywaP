@@ -4,6 +4,15 @@
  * Import this at the top of src/lib/auth.ts and src/lib/prisma.ts.
  */
 
+// Render udostępnia publiczny adres usługi w RENDER_EXTERNAL_URL. Używamy go
+// jako domyślnego AUTH_URL, żeby pierwsze wdrożenie nie wymagało ręcznego
+// wpisania adresu, którego jeszcze nie znamy (usługa dostaje go dopiero przy
+// tworzeniu). Ustawienie musi nastąpić PRZED wywołaniem NextAuth() — moduł ten
+// jest importowany przez lib/prisma.ts, więc wykonuje się odpowiednio wcześnie.
+if (!process.env.AUTH_URL && process.env.RENDER_EXTERNAL_URL) {
+  process.env.AUTH_URL = process.env.RENDER_EXTERNAL_URL;
+}
+
 type EnvSpec = {
   key: string;
   required: boolean;
@@ -15,7 +24,7 @@ const ENV_SPEC: EnvSpec[] = [
   {
     key: "DATABASE_URL",
     required: true,
-    description: "PostgreSQL connection string (Supabase)",
+    description: "PostgreSQL connection string (Render Postgres / dowolny Postgres)",
   },
   {
     key: "AUTH_SECRET",
@@ -26,7 +35,7 @@ const ENV_SPEC: EnvSpec[] = [
   {
     key: "AUTH_URL",
     required: process.env.NODE_ENV === "production",
-    description: "Base URL of the application (required in production)",
+    description: "Base URL of the application (w produkcji; na Render uzupełniany z RENDER_EXTERNAL_URL)",
   },
   {
     key: "CRON_SECRET",

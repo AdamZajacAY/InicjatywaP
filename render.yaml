@@ -1,0 +1,57 @@
+# Render Blueprint — baza danych i aplikacja w jednym miejscu.
+#
+# Wdrożenie: Render Dashboard → New → Blueprint → wskaż to repo.
+# Render odczyta ten plik i utworzy OBA zasoby naraz, wraz z połączeniem
+# między nimi (DATABASE_URL jest wstrzykiwany automatycznie z bazy poniżej —
+# nie przepisuj go ręcznie).
+#
+# UWAGA co do planów: `plan: free` dla bazy oznacza, że Render USUWA ją
+# 30 dni po utworzeniu. To dokładnie ten scenariusz, który właśnie
+# skasował dane na Supabase. Do pracy na realnych danych zmień na `starter`.
+
+databases:
+  - name: inicjatywap-db
+    databaseName: inicjatywap
+    user: inicjatywap
+    plan: free            # ⚠ kasowana po 30 dniach — patrz komentarz wyżej
+    region: frankfurt     # najbliżej Polski; musi zgadzać się z regionem web service
+    postgresMajorVersion: "16"
+    ipAllowList: []       # pusta lista = dostęp wyłącznie z sieci wewnętrznej Render
+
+services:
+  - type: web
+    name: inicjatywap
+    runtime: node
+    plan: free            # ⚠ usypia po 15 min bezczynności, zimny start ~1 min
+    region: frankfurt     # MUSI być ten sam region co baza
+    branch: main
+    autoDeploy: true
+
+    # Trzy kroki, wszystkie konieczne:
+    #  1. prisma generate — katalog generated/prisma jest w .gitignore, więc klient
+    #     Prismy nie istnieje w repo i musi powstać podczas builda;
+    #  2. prisma migrate deploy — stosuje prisma/migrations/, bez --accept-data-loss,
+    #     więc wdrożenie nigdy nie skasuje kolumny po cichu. Migracje są tu, a nie
+    #     w preDeployCommand, bo ten ostatni działa wyłącznie na planach płatnych;
+    #  3. next build.
+    buildCommand: npm ci && npx prisma generate && npx prisma migrate deploy && npm run build
+
+    # next start sam czyta PORT podstawiony przez Render.
+    startCommand: npm start
+    healthCheckPath: /login
+
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: inicjatywap-db
+          property: connectionString
+      - key: AUTH_SECRET
+        generateValue: true      # Render wygeneruje losowy sekret przy tworzeniu
+      # AUTH_URL celowo pominięty: src/lib/env.ts podstawia RENDER_EXTERNAL_URL.
+      # Ustaw go ręcznie dopiero przy podpięciu własnej domeny.
+      - key: CRON_SECRET
+        generateValue: true
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"

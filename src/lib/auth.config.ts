@@ -1,6 +1,9 @@
 import type { NextAuthConfig } from "next-auth";
 
 export const authConfig: NextAuthConfig = {
+  // Aplikacja stoi za proxy (Render), które kończy TLS i przekazuje X-Forwarded-*.
+  // Bez tego NextAuth v5 odrzuca żądania jako UntrustedHost.
+  trustHost: true,
   pages: { signIn: "/login" },
   session: { strategy: "jwt" },
   providers: [],
