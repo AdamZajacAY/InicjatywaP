@@ -42,6 +42,19 @@ function fmt(d: string) {
   return new Date(d).toLocaleDateString("pl-PL", { day: "2-digit", month: "short" });
 }
 
+/** ISO z bazy → wartość pola <input type="date"> (RRRR-MM-DD). */
+function toDateInput(d: string) {
+  return d.slice(0, 10);
+}
+
+/** 1 zadanie · 2 zadania · 5 zadań · 22 zadania */
+function tasksLabel(n: number) {
+  if (n === 1) return "1 zadanie";
+  const last = n % 10, lastTwo = n % 100;
+  if (last >= 2 && last <= 4 && (lastTwo < 12 || lastTwo > 14)) return `${n} zadania`;
+  return `${n} zadań`;
+}
+
 export default function ProjectStagesPanel({
   projectId, stages, phases, currentPhase, canEdit,
 }: {
@@ -57,6 +70,9 @@ export default function ProjectStagesPanel({
   const [addingPhase, setAddingPhase] = useState(false);
   const [stageForm, setStageForm] = useState({ name: "", startDate: "", endDate: "" });
   const [phaseForm, setPhaseForm] = useState({ phase: "", hoursPlanned: "" });
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState({ name: "", startDate: "", endDate: "" });
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   async function call(url: string, init: RequestInit, fallback: string, ok: string) {
     setBusy(true);
@@ -89,13 +105,46 @@ export default function ProjectStagesPanel({
       "Nie udało się zmienić statusu etapu.", "Status etapu zmieniony.");
   }
 
-  async function removeStage(stage: ProjectStage) {
-    const warn = stage.ticketCount > 0
-      ? `\n\n${stage.ticketCount} zadań wróci do puli nieprzypisanych (zadania NIE zostaną usunięte).`
-      : "";
-    if (!confirm(`Usunąć etap „${stage.name}"?${warn}`)) return;
-    await call(`/api/sprints/${stage.id}`, { method: "DELETE" },
-      "Nie udało się usunąć etapu.", "Etap usunięty.");
+  function startEdit(stage: ProjectStage) {
+    setDeletingId(null);
+    setEditingId(stage.id);
+    setEditForm({ name: stage.name, startDate: toDateInput(stage.startDate), endDate: toDateInput(stage.endDate) });
+  }
+
+  async function saveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!editingId) return;
+    const name = editForm.name.trim();
+    if (name.length < 2 || !editForm.startDate || !editForm.endDate) {
+      toast.error("Nazwa etapu (min. 2 znaki) oraz obie daty są wymagane.");
+      return;
+    }
+    if (editForm.endDate < editForm.startDate) {
+      toast.error("Data zakończenia nie może być wcześniejsza niż data rozpoczęcia.");
+      return;
+    }
+    const done = await call(`/api/sprints/${editingId}`, {
+      method: "PATCH",
+      body: JSON.stringify({ name, startDate: editForm.startDate, endDate: editForm.endDate }),
+    }, "Nie udało się zapisać zmian etapu.", "Etap zaktualizowany.");
+    if (done) setEditingId(null);
+  }
+
+  function askRemove(stage: ProjectStage) {
+    setEditingId(null);
+    if (stage.ticketCount === 0) {
+      if (confirm(`Usunąć etap „${stage.name}"?`)) void removeStage(stage, false);
+      return;
+    }
+    // Etap z zadaniami — pytamy w wierszu, co zrobić z zadaniami.
+    setDeletingId(stage.id);
+  }
+
+  async function removeStage(stage: ProjectStage, withTickets: boolean) {
+    const done = await call(`/api/sprints/${stage.id}${withTickets ? "?withTickets=1" : ""}`, { method: "DELETE" },
+      "Nie udało się usunąć etapu.",
+      withTickets ? `Etap usunięty razem z zadaniami (${tasksLabel(stage.ticketCount)}).` : "Etap usunięty.");
+    if (done) setDeletingId(null);
   }
 
   async function addPhase(e: React.FormEvent) {
@@ -216,7 +265,7 @@ export default function ProjectStagesPanel({
               Etapy projektu <span style={{ color: "var(--text-3)", fontWeight: 400 }}>({stages.length})</span>
             </h2>
             <p className="text-xs mt-0.5" style={{ color: "var(--text-3)" }}>
-              Np. „Projekt koncepcyjny", „Analiza chłonności". Etapy można dodawać i usuwać przez cały czas trwania projektu.
+              Np. „Projekt koncepcyjny", „Analiza chłonności". Etapy można dodawać, edytować i usuwać przez cały czas trwania projektu.
             </p>
           </div>
           {canEdit && !addingStage && (
@@ -235,6 +284,38 @@ export default function ProjectStagesPanel({
             {stages.map((st) => {
               const [bg, fg] = SPRINT_STATUS_VAR[st.status] ?? ["--s-todo", "--s-todo-fg"];
               const nextOptions = NEXT_STATUS[st.status] ?? [];
+
+              if (canEdit && editingId === st.id) {
+                return (
+                  <li key={st.id} className="py-2" style={{ borderBottom: "1px solid var(--border)" }}>
+                    <form onSubmit={saveEdit} className="flex gap-2 items-end flex-wrap">
+                      <div>
+                        <label className="ip-label block mb-1">Nazwa etapu</label>
+                        <input value={editForm.name} autoFocus
+                          onChange={(e) => setEditForm((f) => ({ ...f, name: e.target.value }))}
+                          className="ip-input text-xs" style={{ padding: "0.3rem 0.5rem", width: 260 }} />
+                      </div>
+                      <div>
+                        <label className="ip-label block mb-1">Od</label>
+                        <input type="date" value={editForm.startDate}
+                          onChange={(e) => setEditForm((f) => ({ ...f, startDate: e.target.value }))}
+                          className="ip-input text-xs" style={{ padding: "0.3rem 0.5rem" }} />
+                      </div>
+                      <div>
+                        <label className="ip-label block mb-1">Do</label>
+                        <input type="date" value={editForm.endDate}
+                          onChange={(e) => setEditForm((f) => ({ ...f, endDate: e.target.value }))}
+                          className="ip-input text-xs" style={{ padding: "0.3rem 0.5rem" }} />
+                      </div>
+                      <button type="submit" disabled={busy} className="ip-btn-primary text-xs">Zapisz</button>
+                      <button type="button" onClick={() => setEditingId(null)} className="text-xs" style={{ color: "var(--text-3)" }}>
+                        Anuluj
+                      </button>
+                    </form>
+                  </li>
+                );
+              }
+
               return (
                 <li key={st.id} className="flex items-center gap-3 py-2 flex-wrap"
                   style={{ borderBottom: "1px solid var(--border)" }}>
@@ -257,10 +338,40 @@ export default function ProjectStagesPanel({
                     </select>
                   )}
                   {canEdit && (
-                    <button onClick={() => removeStage(st)} disabled={busy}
+                    <button onClick={() => startEdit(st)} disabled={busy}
+                      className="text-xs hover:underline" style={{ color: "var(--accent)" }}>
+                      edytuj
+                    </button>
+                  )}
+                  {canEdit && (
+                    <button onClick={() => askRemove(st)} disabled={busy}
                       className="text-xs hover:underline" style={{ color: "var(--s-blocked-fg)" }}>
                       usuń
                     </button>
+                  )}
+
+                  {canEdit && deletingId === st.id && (
+                    <div className="w-full mt-2 p-3 rounded" style={{ border: "1px solid var(--s-blocked-fg)" }}>
+                      <p className="text-xs mb-2" style={{ color: "var(--text-1)" }}>
+                        Etap „{st.name}" ma {tasksLabel(st.ticketCount)}. Co zrobić z zadaniami?
+                      </p>
+                      <p className="text-xs mb-3" style={{ color: "var(--text-3)" }}>
+                        Usunięcie razem z zadaniami jest nieodwracalne — znikną też komentarze do tych zadań.
+                        Zalogowane godziny zostaną w projekcie, bez przypisania do zadania.
+                      </p>
+                      <div className="flex gap-2 flex-wrap">
+                        <button onClick={() => removeStage(st, true)} disabled={busy}
+                          className="ip-btn-primary text-xs" style={{ background: "var(--s-blocked-fg)" }}>
+                          Usuń etap razem z zadaniami
+                        </button>
+                        <button onClick={() => removeStage(st, false)} disabled={busy} className="ip-btn-ghost text-xs">
+                          Usuń etap, zadania przenieś do puli
+                        </button>
+                        <button onClick={() => setDeletingId(null)} className="text-xs" style={{ color: "var(--text-3)" }}>
+                          Anuluj
+                        </button>
+                      </div>
+                    </div>
                   )}
                 </li>
               );

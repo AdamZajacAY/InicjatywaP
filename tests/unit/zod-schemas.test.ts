@@ -146,6 +146,19 @@ describe("sprintUpdateSchema", () => {
       expect(sprintUpdateSchema.safeParse({ status }).success).toBe(true);
     }
   });
+
+  it("accepts a rename with new dates", () => {
+    const parsed = sprintUpdateSchema.safeParse({ name: "  Etap II a - Architektura ", startDate: "2026-03-02", endDate: "2026-04-30" });
+    expect(parsed.success && parsed.data.name).toBe("Etap II a - Architektura");
+  });
+
+  it("rejects a name that is blank after trimming", () => {
+    expect(sprintUpdateSchema.safeParse({ name: "   " }).success).toBe(false);
+  });
+
+  it("rejects an end date before the start date", () => {
+    expect(sprintUpdateSchema.safeParse({ startDate: "2026-04-30", endDate: "2026-03-02" }).success).toBe(false);
+  });
 });
 
 describe("projectPhaseCreateSchema", () => {

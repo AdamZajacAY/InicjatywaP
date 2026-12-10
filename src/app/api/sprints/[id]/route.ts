@@ -7,6 +7,7 @@ import { sprintUpdateSchema } from "@/server/validators/schemas";
 import { audit, getIp } from "@/server/services/audit";
 import { SprintStatus } from "@/lib/types";
 import type { SystemRole } from "@/lib/types";
+import { isoWeek } from "@/lib/isoWeek";
 
 /**
  * Dozwolone przejścia dla pełnego, 8-statusowego cyklu etapu.
@@ -36,7 +37,10 @@ const GLOBAL_SPRINT_MANAGERS = ["BOARD_OWNER", "COO", "PROJECT_COORDINATOR"];
 async function canManageSprint(sprintId: string, userId: string, role: SystemRole) {
   const sprint = await prisma.sprint.findUnique({
     where: { id: sprintId },
-    select: { id: true, status: true, projectId: true, project: { select: { id: true, coordinatorId: true, leadArchitectId: true } } },
+    select: {
+      id: true, name: true, status: true, startDate: true, endDate: true, projectId: true,
+      project: { select: { id: true, coordinatorId: true, leadArchitectId: true } },
+    },
   });
   if (!sprint) return { sprint: null, allowed: false };
   if (!sprint.project) return { sprint, allowed: GLOBAL_SPRINT_MANAGERS.includes(role) };
@@ -134,11 +138,30 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     }
   }
 
+  // Schemat sprawdza kolejność dat tylko, gdy przyszły obie — tu porównujemy
+  // z zapisaną datą, żeby zmiana jednej nie dała końca przed początkiem.
+  const nextStart = startDate !== undefined ? new Date(startDate) : current.startDate;
+  const nextEnd = endDate !== undefined ? new Date(endDate) : current.endDate;
+  if (nextEnd < nextStart) {
+    return NextResponse.json({
+      error: "Data zakończenia nie może być wcześniejsza niż data rozpoczęcia.",
+    }, { status: 422 });
+  }
+
   const data: Record<string, unknown> = {};
   if (status && status !== current.status) data.status = status as SprintStatus;
-  if (name !== undefined) data.name = name;
-  if (startDate !== undefined) data.startDate = new Date(startDate);
-  if (endDate !== undefined) data.endDate = new Date(endDate);
+  if (name !== undefined) data.name = name.trim();
+  if (startDate !== undefined) {
+    data.startDate = nextStart;
+    // Etap projektu ma rok i tydzień wyliczone z daty startu (patrz POST) —
+    // po przesunięciu startu muszą pójść za nim, bo po nich sortujemy i filtrujemy.
+    // Cykl firmowy ma tydzień nadany jawnie, więc go nie ruszamy.
+    if (current.projectId) {
+      data.year = nextStart.getFullYear();
+      data.weekNumber = isoWeek(nextStart);
+    }
+  }
+  if (endDate !== undefined) data.endDate = nextEnd;
 
   if (Object.keys(data).length === 0) {
     const unchanged = await prisma.sprint.findUnique({ where: { id } });
@@ -147,7 +170,11 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
   const sprint = await prisma.sprint.update({ where: { id }, data });
 
-  await audit({ actorId: session.user.id, action: "UPDATE", entity: "Sprint", entityId: id, before: { status: current.status }, after: data, ip: getIp(req) });
+  await audit({
+    actorId: session.user.id, action: "UPDATE", entity: "Sprint", entityId: id,
+    before: { status: current.status, name: current.name, startDate: current.startDate, endDate: current.endDate },
+    after: data, ip: getIp(req),
+  });
 
   return NextResponse.json(sprint);
 }
@@ -170,13 +197,55 @@ export async function DELETE(req: Request, { params }: { params: Promise<{ id: s
     return NextResponse.json({ error: "Globalny cykl może usunąć wyłącznie Zarząd lub COO." }, { status: 403 });
   }
 
-  // Zadania nie giną razem z etapem — wracają do puli nieprzypisanych.
-  const { count: detached } = await prisma.ticket.updateMany({ where: { sprintId: id }, data: { sprintId: null } });
-  await prisma.paymentMilestone.updateMany({ where: { sprintId: id }, data: { sprintId: null } });
-  await prisma.teamSprintCapacity.deleteMany({ where: { sprintId: id } });
-  await prisma.sprint.delete({ where: { id } });
+  // ?withTickets=1 — usuń etap razem z jego zadaniami. Domyślnie zadania nie
+  // giną, tylko wracają do puli nieprzypisanych.
+  const withTickets = new URL(req.url).searchParams.get("withTickets") === "1";
 
-  await audit({ actorId: session.user.id, action: "DELETE", entity: "Sprint", entityId: id, before: { projectId: sprint.projectId }, ip: getIp(req) });
+  // Cykl firmowy zbiera zadania wielu projektów — nie kasujemy ich hurtem.
+  if (withTickets && !sprint.projectId) {
+    return NextResponse.json({
+      error: "Zadania można usunąć razem z etapem tylko w etapie projektu, nie w cyklu firmowym.",
+    }, { status: 422 });
+  }
 
-  return NextResponse.json({ success: true, detachedTickets: detached });
+  const { deletedTickets, detachedTickets } = await prisma.$transaction(async (tx) => {
+    let deleted = 0;
+    if (withTickets && sprint.projectId) {
+      // Tylko zadania tego projektu; ewentualne zadania z innych projektów
+      // podpięte do etapu wracają niżej do puli.
+      const ids = (await tx.ticket.findMany({
+        where: { sprintId: id, projectId: sprint.projectId },
+        select: { id: true },
+      })).map((t) => t.id);
+
+      if (ids.length > 0) {
+        await tx.ticketDependency.deleteMany({
+          where: { OR: [{ blockedTicketId: { in: ids } }, { blockingTicketId: { in: ids } }] },
+        });
+        // Zalogowane godziny zostają w projekcie (budżet, KPI) — tracą tylko
+        // powiązanie z usuwanym zadaniem.
+        await tx.timeLog.updateMany({ where: { ticketId: { in: ids } }, data: { ticketId: null } });
+        // Komentarze do zadania nie mają sensu bez zadania.
+        await tx.note.deleteMany({ where: { relatedTicketId: { in: ids } } });
+        await tx.ticketAssignee.deleteMany({ where: { ticketId: { in: ids } } });
+        ({ count: deleted } = await tx.ticket.deleteMany({ where: { id: { in: ids } } }));
+      }
+    }
+
+    const { count: detached } = await tx.ticket.updateMany({ where: { sprintId: id }, data: { sprintId: null } });
+    await tx.paymentMilestone.updateMany({ where: { sprintId: id }, data: { sprintId: null } });
+    await tx.teamSprintCapacity.deleteMany({ where: { sprintId: id } });
+    await tx.sprint.delete({ where: { id } });
+
+    return { deletedTickets: deleted, detachedTickets: detached };
+  });
+
+  await audit({
+    actorId: session.user.id, action: "DELETE", entity: "Sprint", entityId: id,
+    before: { projectId: sprint.projectId, name: sprint.name },
+    after: { deletedTickets, detachedTickets },
+    ip: getIp(req),
+  });
+
+  return NextResponse.json({ success: true, deletedTickets, detachedTickets });
 }

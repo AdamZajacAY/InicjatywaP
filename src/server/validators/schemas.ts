@@ -135,7 +135,7 @@ export const sprintCreateSchema = z.object({
 });
 
 export const sprintUpdateSchema = z.object({
-  name: z.string().min(2).max(200).optional(),
+  name: z.string().trim().min(2, "Nazwa etapu musi mieć co najmniej 2 znaki.").max(200).optional(),
   status: z.enum(VALID_SPRINT_STATUSES).optional(),
   startDate: isoDate.optional(),
   endDate: isoDate.optional(),
